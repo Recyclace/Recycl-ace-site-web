@@ -34,6 +34,12 @@ export default function CheckoutPage() {
         country_not_allowed: en ? "We don't deliver to this country yet." : "Nous ne livrons pas encore dans ce pays.",
         missing_fields: en ? "Please fill in all required fields." : "Merci de remplir tous les champs obligatoires.",
         empty_cart: en ? "Your cart is empty." : "Votre panier est vide.",
+        invalid_cart: en ? "Your cart is invalid, please refresh the page." : "Votre panier est invalide, merci de rafraîchir la page.",
+        product_unavailable: en ? "A product in your cart is no longer available." : "Un produit de votre panier n'est plus disponible.",
+        pricing_unavailable: en ? "Temporary error, please try again." : "Erreur temporaire, merci de réessayer.",
+        gift_used: en ? "This gift code has already been used." : "Ce code cadeau a déjà été utilisé.",
+        gift_only_gourde: en ? "This gift code only applies to a single Ace Gourde: your cart must contain exactly one Ace Gourde and nothing else." : "Ce code cadeau s'applique uniquement à une Ace Gourde seule : votre panier doit contenir une seule Ace Gourde et rien d'autre.",
+        order_failed: en ? "Your order could not be saved, please try again." : "Votre commande n'a pas pu être enregistrée, merci de réessayer.",
       };
       setErr(msgs[d.error] || (en ? "Payment error." : "Erreur de paiement."));
     } catch { setErr(en ? "Payment error." : "Erreur de paiement."); }
@@ -67,7 +73,7 @@ export default function CheckoutPage() {
             <label className="block"><span className={lab}>{en ? "City" : "Ville"} *</span><input required value={f.city} onChange={(e) => set("city", e.target.value)} className={inp} /></label>
             <label className="block"><span className={lab}>{en ? "Country" : "Pays"} *</span><select required value={f.country} onChange={(e) => set("country", e.target.value)} className={inp}>{cfg.saleCountries.map((c) => <option key={c} value={c}>{COUNTRY_NAMES[c] || c}</option>)}</select></label>
           </div>
-          <label className="block"><span className={lab}>{en ? "Promo code (optional)" : "Code promo (facultatif)"}</span><input value={f.promo} onChange={(e) => set("promo", e.target.value.toUpperCase())} className={inp + " uppercase"} /></label>
+          <label className="block"><span className={lab}>{en ? "Promo or gift code (optional)" : "Code promo ou code cadeau (facultatif)"}</span><input value={f.promo} onChange={(e) => set("promo", e.target.value.toUpperCase())} className={inp + " uppercase"} /></label>
           {err && <p className="rounded-xl bg-terre/10 p-3 text-sm text-terre">{err}</p>}
           <button disabled={loading} className="btn-primary w-full disabled:opacity-60">{loading ? "…" : (en ? "Proceed to secure payment" : "Payer en toute sécurité")}</button>
           <p className="text-center text-xs text-encre/50">{en ? "Card payment secured by Stripe. We never store your card details." : "Paiement par carte sécurisé par Stripe. Vos données bancaires ne sont jamais conservées par nos soins."}</p>
