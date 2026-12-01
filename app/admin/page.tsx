@@ -4,6 +4,11 @@ import { useLang } from "@/context/LanguageContext";
 import { products as seed, tField } from "@/lib/products";
 import AdminStats from "@/components/AdminStats";
 import AdminFaq from "@/components/AdminFaq";
+import { buildXlsx } from "@/lib/xlsx";
+
+// Codes promo admin = MAJUSCULES ; codes cadeau (gift_codes) = minuscules.
+const isGiftCode = (c?: string | null) => !!c && /[a-z]/.test(c) && c === c.toLowerCase();
+const PF_ALL = "__all__", PF_ANY = "__any__", PF_NONE = "__none__", PF_GIFT = "__gift__";
 
 type Override = { id: string; price?: number | null; image_url?: string; colors?: any[]; name_fr?: string; name_en?: string; description_fr?: string; description_en?: string; badge_fr?: string; badge_en?: string; discount?: number; active?: boolean; sort?: number };
 type Rev = { id: string; name: string; rating: number; text: string; approved: boolean };
@@ -11,7 +16,7 @@ type Sub = { id: string; email: string; type: string; created_at: string };
 type Promo = { id: string; code: string; kind: string; value: number; expires_at: string | null; max_uses: number | null; uses: number; active: boolean };
 type Point = { id: string; kind: string; city: string; lat: number; lng: number };
 type Cust = { id?: string; slug?: string; name_fr: string; name_en: string; category_fr: string; category_en: string; description_fr: string; description_en: string; price: number | string; badge_fr: string; badge_en: string; image_url: string; colors?: any[]; active?: boolean };
-type Order = { id: string; order_number: string; created_at: string; first_name: string; last_name: string; email: string; phone: string; address: string; postal_code: string; city: string; country: string; items: any; total: number; status: string; tracking_number?: string | null; carrier?: string | null; tracking_sent_at?: string | null };
+type Order = { id: string; order_number: string; created_at: string; first_name: string; last_name: string; email: string; phone: string; address: string; postal_code: string; city: string; country: string; items: any; total: number; subtotal?: number | null; shipping?: number | null; discount?: number | null; promo_code?: string | null; status: string; tracking_number?: string | null; carrier?: string | null; tracking_sent_at?: string | null };
 type Tab = "products" | "orders" | "stats" | "reviews" | "newsletter" | "faq" | "shipping" | "promos" | "map" | "settings";
 
 const emptyCust: Cust = { name_fr: "", name_en: "", category_fr: "", category_en: "", description_fr: "", description_en: "", price: "", badge_fr: "", badge_en: "", image_url: "", colors: [] };
@@ -35,7 +40,7 @@ export default function AdminPage() {
   const [ship, setShip] = useState<{ country: string; price: number }[]>([]); const [saleC, setSaleC] = useState<string[]>([]); const [shipNote, setShipNote] = useState("");
   const [promos, setPromos] = useState<Promo[]>([]); const [promoDraft, setPromoDraft] = useState({ code: "", kind: "percent", value: 10, expires_at: "", max_uses: "" }); const [promoNote, setPromoNote] = useState("");
   const [points, setPoints] = useState<Point[]>([]); const [pointDraft, setPointDraft] = useState({ kind: "club", city: "", lat: "", lng: "" }); const [mapNote, setMapNote] = useState("");
-  const [orders, setOrders] = useState<Order[]>([]); const [orderNote, setOrderNote] = useState("");
+  const [orders, setOrders] = useState<Order[]>([]); const [orderNote, setOrderNote] = useState(""); const [promoFilter, setPromoFilter] = useState(PF_ALL);
   const [trk, setTrk] = useState<Record<string, { num: string; carrier: string }>>({}); const [trkBusy, setTrkBusy] = useState("");
   const [invoice, setInvoice] = useState<Record<string, string>>({}); const [newCode, setNewCode] = useState(""); const [setNoteMsg, setSetNoteMsg] = useState("");
 
@@ -89,10 +94,27 @@ export default function AdminPage() {
   };
   const fullAddr = (o: Order) => [o.address, [o.postal_code, o.city].filter(Boolean).join(" "), o.country].filter(Boolean).join(", ");
   const itemsStr = (o: Order) => Array.isArray(o.items) ? o.items.map((it: any) => `${it.name} x${it.qty}`).join(" ; ") : "";
-  const orderMatrix = () => [["N", "Date", en ? "Last name" : "Nom", en ? "First name" : "Prenom", en ? "Address" : "Adresse", "Email", en ? "Phone" : "Telephone", en ? "Order" : "Commande", "Total", en ? "Status" : "Statut", en ? "Tracking" : "Suivi"], ...orders.map((o) => [o.order_number || "", new Date(o.created_at).toLocaleDateString(), o.last_name, o.first_name, fullAddr(o), o.email, o.phone, itemsStr(o), Number(o.total).toFixed(2) + " EUR", stLabel(o.status), o.tracking_number || ""])];
-  const dl = (blob: Blob, name: string) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); };
-  const exportCSV = () => { const csv = orderMatrix().map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";")).join("\n"); dl(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), "commandes.csv"); };
-  const exportXLS = () => { const esc = (v: any) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;"); const rows = orderMatrix().map((r, i) => `<tr>${r.map((c) => `<${i === 0 ? "th" : "td"}>${esc(c)}</${i === 0 ? "th" : "td"}>`).join("")}</tr>`).join(""); const doc = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><table>${rows}</table></body></html>`; dl(new Blob([doc], { type: "application/vnd.ms-excel" }), "commandes.xls"); };
+  // --- Filtre par code promo ---
+  const usedPromoCodes = [...new Set(orders.map((o) => o.promo_code).filter((c): c is string => !!c && !isGiftCode(c)))].sort();
+  const usedGiftCodes = [...new Set(orders.map((o) => o.promo_code).filter((c): c is string => isGiftCode(c)))].sort();
+  const filteredOrders = orders.filter((o) => {
+    const c = o.promo_code || "";
+    if (promoFilter === PF_ALL) return true;
+    if (promoFilter === PF_ANY) return !!c;
+    if (promoFilter === PF_NONE) return !c;
+    if (promoFilter === PF_GIFT) return isGiftCode(c);
+    return c === promoFilter;
+  });
+  const promoTypeLabel = (c?: string | null) => (!c ? "" : isGiftCode(c) ? (en ? "Gift code" : "Code cadeau") : (en ? "Promo code" : "Code promo"));
+  const filterSlug = promoFilter === PF_ALL ? "toutes" : promoFilter === PF_ANY ? "avec-code" : promoFilter === PF_NONE ? "sans-code" : promoFilter === PF_GIFT ? "codes-cadeau" : promoFilter.replace(/[^a-z0-9_-]/gi, "_");
+  const num = (v: any) => Math.round((Number(v) || 0) * 100) / 100;
+
+  const orderMatrix = (): (string | number)[][] => [["N", "Date", en ? "Last name" : "Nom", en ? "First name" : "Prenom", en ? "Address" : "Adresse", "Email", en ? "Phone" : "Telephone", en ? "Order" : "Commande", en ? "Subtotal (EUR)" : "Sous-total (EUR)", en ? "Discount (EUR)" : "Reduction (EUR)", en ? "Shipping (EUR)" : "Livraison (EUR)", "Total (EUR)", en ? "Promo code" : "Code promo", en ? "Code type" : "Type de code", en ? "Status" : "Statut", en ? "Tracking" : "Suivi"],
+    ...filteredOrders.map((o) => [o.order_number || "", new Date(o.created_at).toLocaleDateString("fr-FR"), o.last_name, o.first_name, fullAddr(o), o.email, o.phone, itemsStr(o), num(o.subtotal), num(o.discount), num(o.shipping), num(o.total), o.promo_code || (en ? "none" : "aucun"), promoTypeLabel(o.promo_code), stLabel(o.status), o.tracking_number || ""])];
+  const dl = (blob: Blob, name: string) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+  const today = () => new Date().toISOString().slice(0, 10);
+  const exportCSV = () => { const csv = orderMatrix().map((r) => r.map((v) => `"${String(typeof v === "number" ? v.toFixed(2).replace(".", ",") : v ?? "").replace(/"/g, '""')}"`).join(";")).join("\n"); dl(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `commandes-${filterSlug}-${today()}.csv`); };
+  const exportXLS = () => dl(buildXlsx(orderMatrix(), "Commandes"), `commandes-${filterSlug}-${today()}.xlsx`);
   const saveInvoice = async () => { await fetch("/api/admin/settings", { method: "POST", headers: JH(code), body: JSON.stringify({ section: "invoice", invoice }) }); setSetNoteMsg(en ? "Saved ✓" : "Enregistré ✓"); };
   const savePassword = async () => { const d = await (await fetch("/api/admin/settings", { method: "POST", headers: JH(code), body: JSON.stringify({ section: "password", newCode }) })).json(); if (d.ok) { setSetNoteMsg(en ? "Password changed ✓" : "Mot de passe modifié ✓"); sessionStorage.setItem("ra_admin_code", newCode); setCode(newCode); setNewCode(""); } else setSetNoteMsg(d.error === "code_too_short" ? (en ? "Min 6 characters." : "6 caractères minimum.") : "Erreur."); };
 
@@ -182,10 +204,24 @@ export default function AdminPage() {
 
       {tab === "orders" && (<div>
         {orderNote && <p className="mb-4 rounded-xl bg-terre/10 p-3 text-sm text-terre">{orderNote}</p>}
-        <div className="mb-4 flex flex-wrap justify-end gap-2"><button onClick={exportCSV} className="btn-outline">{en ? "Export CSV" : "Exporter CSV"}</button><button onClick={exportXLS} className="btn-outline">{en ? "Export Excel" : "Exporter Excel"}</button></div>
-        <div className="card overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead className="bg-foret/5 text-left text-encre/60"><tr><th className="px-3 py-3">N</th><th className="px-3 py-3">Date</th><th className="px-3 py-3">{en ? "Last name" : "Nom"}</th><th className="px-3 py-3">{en ? "First name" : "Prenom"}</th><th className="px-3 py-3">{en ? "Address" : "Adresse"}</th><th className="px-3 py-3">Email</th><th className="px-3 py-3">{en ? "Phone" : "Telephone"}</th><th className="px-3 py-3">{en ? "Order" : "Commande"}</th><th className="px-3 py-3">Total</th><th className="px-3 py-3">{en ? "Status" : "Statut"}</th><th className="px-3 py-3">{en ? "Shipping / Tracking" : "Expédition / Suivi"}</th></tr></thead>
-          <tbody>{orders.length === 0 && <tr><td colSpan={11} className="px-3 py-6 text-center text-encre/50">{en ? "No orders yet (they appear once Stripe payment is connected)." : "Aucune commande (elles apparaitront une fois le paiement Stripe branche)."}</td></tr>}
-            {orders.map((o) => (<tr key={o.id} className="border-t border-foret/5 align-top"><td className="px-3 py-3 font-mono font-semibold text-encre">{o.order_number}</td><td className="px-3 py-3 text-encre/60">{new Date(o.created_at).toLocaleDateString()}</td><td className="px-3 py-3 text-encre">{o.last_name}</td><td className="px-3 py-3 text-encre">{o.first_name}</td><td className="whitespace-normal px-3 py-3 text-encre/70">{fullAddr(o)}</td><td className="px-3 py-3 text-encre/70">{o.email}</td><td className="px-3 py-3 text-encre/70">{o.phone}</td><td className="whitespace-normal px-3 py-3 text-encre/70">{itemsStr(o) || "-"}</td><td className="px-3 py-3 font-semibold text-encre">{Number(o.total).toFixed(2)} EUR</td><td className="px-3 py-3"><div className="flex items-center gap-2"><select value={o.status} onChange={(e) => setOrderStatus(o.id, e.target.value)} className="rounded-lg border border-foret/15 px-2 py-1 text-sm">{ORDER_STATUS.map((sv) => <option key={sv} value={sv}>{stLabel(sv)}</option>)}</select><button onClick={() => delOrder(o.id)} title={en ? "Delete" : "Supprimer"} className="text-terre hover:opacity-70">🗑</button></div></td>
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block"><span className="mb-1 block text-xs font-semibold text-encre/60">{en ? "Filter by promo code" : "Filtrer par code promo"}</span>
+              <select value={promoFilter} onChange={(e) => setPromoFilter(e.target.value)} className="rounded-xl border border-foret/15 bg-white px-3 py-2 text-sm">
+                <option value={PF_ALL}>{en ? "All orders" : "Toutes les commandes"}</option>
+                <option value={PF_ANY}>{en ? "With a code" : "Avec un code"}</option>
+                <option value={PF_NONE}>{en ? "Without code" : "Sans code"}</option>
+                {usedPromoCodes.length > 0 && <optgroup label={en ? "Promo codes" : "Codes promo"}>{usedPromoCodes.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>}
+                {usedGiftCodes.length > 0 && <optgroup label={en ? "Gift codes (free Ace Gourde)" : "Codes cadeau (Ace Gourde offerte)"}><option value={PF_GIFT}>{en ? "All gift codes" : "Tous les codes cadeau"}</option>{usedGiftCodes.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>}
+              </select>
+            </label>
+            <p className="pb-2 text-sm text-encre/60">{filteredOrders.length} {en ? "order(s)" : "commande(s)"} · {filteredOrders.reduce((s, o) => s + num(o.total), 0).toFixed(2)} EUR{filteredOrders.some((o) => num(o.discount) > 0) ? ` · ${en ? "discounts" : "réductions"} ${filteredOrders.reduce((s, o) => s + num(o.discount), 0).toFixed(2)} EUR` : ""}</p>
+          </div>
+          <div className="flex flex-wrap gap-2"><button onClick={exportCSV} className="btn-outline">{en ? "Export CSV" : "Exporter CSV"}</button><button onClick={exportXLS} className="btn-outline">{en ? "Export Excel" : "Exporter Excel"}</button></div>
+        </div>
+        <div className="card overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead className="bg-foret/5 text-left text-encre/60"><tr><th className="px-3 py-3">N</th><th className="px-3 py-3">Date</th><th className="px-3 py-3">{en ? "Last name" : "Nom"}</th><th className="px-3 py-3">{en ? "First name" : "Prenom"}</th><th className="px-3 py-3">{en ? "Address" : "Adresse"}</th><th className="px-3 py-3">Email</th><th className="px-3 py-3">{en ? "Phone" : "Telephone"}</th><th className="px-3 py-3">{en ? "Order" : "Commande"}</th><th className="px-3 py-3">Total</th><th className="px-3 py-3">{en ? "Promo code" : "Code promo"}</th><th className="px-3 py-3">{en ? "Status" : "Statut"}</th><th className="px-3 py-3">{en ? "Shipping / Tracking" : "Expédition / Suivi"}</th></tr></thead>
+          <tbody>{filteredOrders.length === 0 && <tr><td colSpan={12} className="px-3 py-6 text-center text-encre/50">{orders.length ? (en ? "No order matches this filter." : "Aucune commande pour ce filtre.") : (en ? "No orders yet." : "Aucune commande pour le moment.")}</td></tr>}
+            {filteredOrders.map((o) => (<tr key={o.id} className="border-t border-foret/5 align-top"><td className="px-3 py-3 font-mono font-semibold text-encre">{o.order_number}</td><td className="px-3 py-3 text-encre/60">{new Date(o.created_at).toLocaleDateString()}</td><td className="px-3 py-3 text-encre">{o.last_name}</td><td className="px-3 py-3 text-encre">{o.first_name}</td><td className="whitespace-normal px-3 py-3 text-encre/70">{fullAddr(o)}</td><td className="px-3 py-3 text-encre/70">{o.email}</td><td className="px-3 py-3 text-encre/70">{o.phone}</td><td className="whitespace-normal px-3 py-3 text-encre/70">{itemsStr(o) || "-"}</td><td className="px-3 py-3 font-semibold text-encre">{Number(o.total).toFixed(2)} EUR{num(o.discount) > 0 && <span className="block text-[11px] font-normal text-terre">-{num(o.discount).toFixed(2)} EUR</span>}</td><td className="px-3 py-3">{o.promo_code ? <button onClick={() => setPromoFilter(o.promo_code!)} title={en ? "Filter on this code" : "Filtrer sur ce code"} className={`rounded-full px-2 py-0.5 font-mono text-xs font-semibold ${isGiftCode(o.promo_code) ? "bg-parme/60 text-encre" : "bg-lime/30 text-foret"}`}>{o.promo_code}</button> : <span className="text-encre/30">—</span>}</td><td className="px-3 py-3"><div className="flex items-center gap-2"><select value={o.status} onChange={(e) => setOrderStatus(o.id, e.target.value)} className="rounded-lg border border-foret/15 px-2 py-1 text-sm">{ORDER_STATUS.map((sv) => <option key={sv} value={sv}>{stLabel(sv)}</option>)}</select><button onClick={() => delOrder(o.id)} title={en ? "Delete" : "Supprimer"} className="text-terre hover:opacity-70">🗑</button></div></td>
             <td className="px-3 py-3"><div className="flex min-w-[190px] flex-col gap-1">
               <input value={trk[o.id]?.num ?? ""} onChange={(e) => setTrk((p) => ({ ...p, [o.id]: { num: e.target.value, carrier: p[o.id]?.carrier ?? "" } }))} placeholder={en ? "Tracking number" : "N° de suivi"} className="w-44 rounded border border-foret/15 px-2 py-1 text-xs" />
               <input value={trk[o.id]?.carrier ?? ""} onChange={(e) => setTrk((p) => ({ ...p, [o.id]: { num: p[o.id]?.num ?? "", carrier: e.target.value } }))} placeholder={en ? "Carrier (optional)" : "Transporteur (facultatif)"} className="w-44 rounded border border-foret/15 px-2 py-1 text-xs" />
