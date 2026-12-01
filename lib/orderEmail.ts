@@ -2,6 +2,12 @@ import { adminDb } from "@/lib/adminServer";
 
 const COUNTRY: Record<string, string> = { FR: "France", BE: "Belgique", LU: "Luxembourg", CH: "Suisse", DE: "Allemagne", ES: "Espagne", IT: "Italie" };
 
+const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// Les codes promo de l'admin sont en MAJUSCULES ; les codes cadeau (table gift_codes) en minuscules.
+export const isGiftCode = (c?: string | null) => !!c && /[a-z]/.test(c) && c === c.toLowerCase();
+const promoLabel = (c?: string | null) =>
+  !c ? "aucun" : `<strong>${esc(c)}</strong>${isGiftCode(c) ? " (code cadeau — Ace Gourde offerte)" : ""}`;
+
 // Envoi de l'e-mail de confirmation + facture simple via Resend (API REST, pas de dépendance).
 export async function sendOrderEmail(order: any) {
   const key = process.env.RESEND_API_KEY;
@@ -16,6 +22,7 @@ export async function sendOrderEmail(order: any) {
   const d1 = new Date(); d1.setDate(d1.getDate() + 7); const d2 = new Date(); d2.setDate(d2.getDate() + 10);
   const fmt = (d: Date) => d.toLocaleDateString("fr-FR");
   const addr = [order.address, `${order.postal_code || ""} ${order.city || ""}`.trim(), COUNTRY[order.country] || order.country].filter(Boolean).join(", ");
+  const promoLine = promoLabel(order.promo_code);
 
   const html = `
   <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#13302A">
@@ -27,13 +34,14 @@ export async function sendOrderEmail(order: any) {
       <tbody>${rows}</tbody>
     </table>
     <p style="text-align:right;margin:6px 0">Sous-total : ${Number(order.subtotal).toFixed(2)} €<br/>
-    Livraison : ${Number(order.shipping).toFixed(2)} €${Number(order.discount) > 0 ? `<br/>Réduction : -${Number(order.discount).toFixed(2)} €` : ""}<br/>
+    Livraison : ${Number(order.shipping).toFixed(2)} €${Number(order.discount) > 0 ? `<br/>Réduction${order.promo_code ? ` (${esc(order.promo_code)})` : ""} : -${Number(order.discount).toFixed(2)} €` : ""}<br/>
     <strong style="font-size:16px">Total : ${Number(order.total).toFixed(2)} €</strong></p>
     <h3 style="color:#0F6B5B;margin-bottom:4px">Facture</h3>
     <p style="font-size:13px;color:#555">
       ${inv.raison_sociale || "Recycl'ace & Sports"} — ${inv.address || "8 rue Jadin, 75017 Paris"}<br/>
       SIREN ${inv.siren || "933 433 989"} · TVA ${inv.tva || "FR55933433989"}<br/>
       N° de commande : ${order.order_number} · Date : ${fmt(new Date(order.created_at || Date.now()))}<br/>
+      Code promo : ${promoLine}<br/>
       Livré à : ${addr}
     </p>
     <p><strong>Livraison estimée : entre le ${fmt(d1)} et le ${fmt(d2)}.</strong></p>
