@@ -5,20 +5,39 @@ import { supabase } from "@/lib/supabaseClient";
 import { computeShipping } from "@/lib/shipping";
 import { priceCart, RawItem } from "@/lib/pricing";
 import { sendOrderEmail } from "@/lib/orderEmail";
-import { computePromo } from "@/lib/promo";
+import { computePromo, isBogo, isPromoUsable, promoLabel } from "@/lib/promo";
+import { productColors, checkFreeColor } from "@/lib/bogo";
 
 type Customer = { first_name: string; last_name: string; email: string; phone: string; address: string; postal_code: string; city: string; country: string };
 
 // Codes cadeau : uniquement pour UNE Ace Gourde seule (pas les packs).
 const GIFT_PRODUCT_ID = "ace-gourde";
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * POST { items, customer, promo, lang }            → crée le paiement Stripe (ou la commande offerte)
+ * POST { items, customer, promo, lang, preview }   → calcule seulement le récapitulatif (code promo, réduction, total)
+ *                                                    pour l'afficher à l'acheteur AVANT le paiement.
+ */
+// Stripe limite chaque valeur de metadata à 500 caractères : on découpe la liste des articles
+// sur plusieurs clés (items_0, items_1…) pour ne jamais perdre une couleur. Le webhook les recolle.
+function itemsMetadata(lines: { name: string; color: string; qty: number; unitPrice: number; free?: boolean }[]) {
+  const json = JSON.stringify(lines.map((l) => ({ name: l.name, color: l.color, qty: l.qty, price: l.unitPrice, ...(l.free ? { free: true } : {}) })));
+  const out: Record<string, string> = {};
+  for (let i = 0; i * 450 < json.length && i < 30; i++) out[`items_${i}`] = json.slice(i * 450, (i + 1) * 450);
+  return out;
+}
 
 export async function POST(req: Request) {
   try {
-    const { items, customer, promo, lang } = (await req.json()) as { items: RawItem[]; customer: Customer; promo?: string; lang?: string };
+    const { items, customer, promo, lang, preview, freeColor } = (await req.json()) as { items: RawItem[]; customer: Customer; promo?: string; lang?: string; preview?: boolean; freeColor?: string };
+    const en = lang === "en";
     if (!items?.length) return NextResponse.json({ error: "empty_cart" }, { status: 400 });
     const req_fields: (keyof Customer)[] = ["first_name", "last_name", "email", "phone", "address", "postal_code", "city", "country"];
-    for (const f of req_fields) if (typeof customer?.[f] !== "string" || !customer[f].trim()) return NextResponse.json({ error: "missing_fields" }, { status: 400 });
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(customer.email.trim())) return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+    if (!preview) {
+      for (const f of req_fields) if (typeof customer?.[f] !== "string" || !customer[f].trim()) return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(customer.email.trim())) return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+    }
 
     const db = adminDb();
 
@@ -26,30 +45,33 @@ export async function POST(req: Request) {
     let shippingMap: Record<string, number> = { FR: 3.99, BE: 14.99 };
     let saleCountries = ["FR", "BE"];
     if (db) { const { data } = await db.from("public_config").select("shipping, sale_countries").eq("id", 1).maybeSingle(); if (data) { shippingMap = (data.shipping as any) || shippingMap; saleCountries = (data.sale_countries as any) || saleCountries; } }
-    const country = customer.country.toUpperCase();
+    const country = String(customer?.country || "FR").toUpperCase();
     if (!saleCountries.includes(country)) return NextResponse.json({ error: "country_not_allowed" }, { status: 400 });
 
     // Prix recalculés côté serveur (le prix envoyé par le navigateur est ignoré)
     const priced = await priceCart(db || supabase, items);
     if ("error" in priced) return NextResponse.json({ error: priced.error }, { status: 400 });
-    const { lines, subtotal } = priced;
+    const lines = priced.lines; let subtotal = priced.subtotal;
     const origin = process.env.NEXT_PUBLIC_SITE_URL || new URL(req.url).origin;
-    const c = Object.fromEntries(req_fields.map((f) => [f, customer[f].trim().slice(0, 200)])) as Customer;
+    const promoInput = (promo || "").trim();
 
     // ---------- Code cadeau « Ace Gourde offerte » (usage unique) ----------
-    const giftCode = (promo || "").trim().toLowerCase();
+    const giftCode = promoInput.toLowerCase();
     if (giftCode && db) {
       const { data: gift } = await db.from("gift_codes").select("code, product_id, used_at").eq("code", giftCode).maybeSingle();
       if (gift) {
         if (gift.used_at) return NextResponse.json({ error: "gift_used" }, { status: 400 });
         const only = lines.length === 1 && lines[0].productId === (gift.product_id || GIFT_PRODUCT_ID) && lines[0].qty === 1;
         if (!only) return NextResponse.json({ error: "gift_only_gourde" }, { status: 400 });
+        const l = lines[0];
 
+        if (preview) return NextResponse.json({ quote: { code: giftCode.toUpperCase(), label: en ? "Gift code: Ace Gourde free, shipping included" : "Code cadeau : Ace Gourde offerte, livraison comprise", subtotal: l.unitPrice, discount: l.unitPrice, shipping: 0, total: 0 } });
+
+        const c = Object.fromEntries(req_fields.map((f) => [f, customer[f].trim().slice(0, 200)])) as Customer;
         // Réservation atomique : une seule requête peut passer used_at de NULL à une date.
         const { data: claimed } = await db.from("gift_codes").update({ used_at: new Date().toISOString() }).eq("code", giftCode).is("used_at", null).select("code");
         if (!claimed || claimed.length !== 1) return NextResponse.json({ error: "gift_used" }, { status: 400 });
 
-        const l = lines[0];
         const row = {
           ...c, country,
           items: [{ name: l.name, color: l.color, qty: 1, price: l.unitPrice }],
@@ -67,41 +89,68 @@ export async function POST(req: Request) {
       }
     }
 
-    // ---------- Paiement Stripe classique ----------
-    const key = process.env.STRIPE_SECRET_KEY;
-    if (!key) return NextResponse.json({ error: "stripe_not_configured" }, { status: 200 });
+    // ---------- Code promo (validé côté serveur) ----------
+    let discount = 0; let promoCode: string | null = null; let label = ""; let freeShip = false;
+    let freeItem: { name: string; color: string; unitPrice: number } | null = null;
+    if (promoInput) {
+      const { data: pc } = db ? await db.from("promo_codes").select("*").eq("code", promoInput.toUpperCase()).maybeSingle() : { data: null };
+      // Code inconnu, expiré ou épuisé : on le dit clairement plutôt que de faire payer plein tarif sans prévenir.
+      if (!pc || !isPromoUsable(pc)) return NextResponse.json({ error: "promo_invalid" }, { status: 400 });
 
-    let shipping = computeShipping(subtotal, country, shippingMap);
-
-    // Validation code promo (serveur)
-    let discount = 0; let freeShip = false; let promoCode: string | null = null;
-    if (promo && db) {
-      const { data: pc } = await db.from("promo_codes").select("*").eq("code", promo.trim().toUpperCase()).maybeSingle();
-      if (pc && pc.active && (!pc.expires_at || new Date(pc.expires_at) >= new Date()) && (!pc.max_uses || pc.uses < pc.max_uses)) {
+      if (isBogo(pc)) {
+        // « 1 acheté = 1 offert » : au moins 1 exemplaire payé dans le panier ; on AJOUTE 1 exemplaire offert
+        // dans la couleur choisie par l'acheteur. Un seul offert par commande, quelle que soit la quantité achetée.
+        const paid = lines.filter((l) => l.productId === pc.product_id);
+        if (!pc.product_id || !paid.length) return NextResponse.json({ error: "promo_product_missing" }, { status: 400 });
+        const pcol = await productColors(db!, pc.product_id);
+        if (!pcol) return NextResponse.json({ error: "product_unavailable" }, { status: 400 });
+        const color = checkFreeColor(pcol, freeColor);
+        const ref = paid.reduce((a, b) => (b.unitPrice < a.unitPrice ? b : a));
+        if (color === null) {
+          if (preview) return NextResponse.json({ needsColor: { code: pc.code, name: ref.name, unitPrice: ref.unitPrice, dual: pcol.dual, colors: pcol.colors } });
+          return NextResponse.json({ error: "free_color_required" }, { status: 400 });
+        }
+        lines.push({ productId: ref.productId, name: ref.name, color, qty: 1, unitPrice: ref.unitPrice, image: ref.image, free: true });
+        subtotal = r2(subtotal + ref.unitPrice);
+        discount = ref.unitPrice;
+        freeItem = { name: ref.name, color, unitPrice: ref.unitPrice };
+      } else {
         const r = computePromo(pc, lines);
         if ("error" in r) return NextResponse.json({ error: r.error }, { status: 400 });
-        promoCode = pc.code; discount = Math.min(r.discount, subtotal); freeShip = r.freeShip;
+        discount = r2(Math.min(r.discount, subtotal)); freeShip = r.freeShip;
       }
+      promoCode = pc.code;
+      label = promoLabel(pc, lines, en) + (freeItem?.color ? ` (${freeItem.color})` : "");
     }
-    if (freeShip) shipping = 0;
-    const total = Math.max(0, subtotal - discount + shipping);
+    // Frais de port calculés sur ce que l'acheteur paie réellement (l'article offert ne compte pas).
+    const shipping = freeShip ? 0 : computeShipping(r2(subtotal - (freeItem?.unitPrice || 0)), country, shippingMap);
+    const total = r2(Math.max(0, subtotal - discount + shipping));
+
+    if (preview) return NextResponse.json({ quote: { code: promoCode, label, subtotal, discount, shipping, total, freeItem } });
+
+    // ---------- Paiement Stripe ----------
+    const key = process.env.STRIPE_SECRET_KEY;
+    if (!key) return NextResponse.json({ error: "stripe_not_configured" }, { status: 200 });
+    const c = Object.fromEntries(req_fields.map((f) => [f, customer[f].trim().slice(0, 200)])) as Customer;
 
     const stripe = new Stripe(key);
     const discounts: any[] = [];
-    if (discount > 0) { const coupon = await stripe.coupons.create({ amount_off: Math.round(discount * 100), currency: "eur", duration: "once", name: promoCode || "Réduction" }); discounts.push({ coupon: coupon.id }); }
+    // Le nom du coupon s'affiche sur la page Stripe à côté de la réduction (40 caractères max).
+    if (discount > 0) { const coupon = await stripe.coupons.create({ amount_off: Math.round(discount * 100), currency: "eur", duration: "once", name: `${promoCode} · ${label}`.slice(0, 40) }); discounts.push({ coupon: coupon.id }); }
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
-      locale: lang === "en" ? "en" : "fr",
+      locale: en ? "en" : "fr",
       customer_email: c.email,
-      line_items: lines.map((l) => ({ quantity: l.qty, price_data: { currency: "eur", unit_amount: Math.round(l.unitPrice * 100), product_data: { name: `${l.name}${l.color ? " — " + l.color : ""}`, images: l.image?.startsWith("http") ? [l.image] : [] } } })),
+      line_items: lines.map((l) => ({ quantity: l.qty, price_data: { currency: "eur", unit_amount: Math.round(l.unitPrice * 100), product_data: { name: `${l.name}${l.color ? " — " + l.color : ""}${l.free ? (en ? " (FREE)" : " (OFFERT)") : ""}`, images: l.image?.startsWith("http") ? [l.image] : [] } } })),
       shipping_options: shipping > 0 ? [{ shipping_rate_data: { type: "fixed_amount", fixed_amount: { amount: Math.round(shipping * 100), currency: "eur" }, display_name: "Livraison" } }] : [],
       discounts,
       metadata: {
         first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
         address: c.address, postal_code: c.postal_code, city: c.city, country,
         subtotal: subtotal.toFixed(2), shipping: shipping.toFixed(2), discount: discount.toFixed(2), total: total.toFixed(2),
-        promo: promoCode || "", items: JSON.stringify(lines.map((l) => ({ name: l.name, color: l.color, qty: l.qty, price: l.unitPrice }))).slice(0, 490),
+        promo: promoCode || "",
+        ...itemsMetadata(lines),
       },
       success_url: `${origin}/checkout/success?sid={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/checkout?annule=1`,

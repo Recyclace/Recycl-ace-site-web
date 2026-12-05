@@ -18,7 +18,9 @@ export async function sendOrderEmail(order: any) {
   try { const db = adminDb(); if (db) { const { data } = await db.from("admin_config").select("invoice").eq("id", 1).maybeSingle(); inv = data?.invoice || {}; } } catch {}
 
   const items: any[] = Array.isArray(order.items) ? order.items : [];
-  const rows = items.map((it) => `<tr><td style="padding:6px 10px;border-bottom:1px solid #eee">${it.name}${it.color ? " — " + it.color : ""}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:center">${it.qty}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right">${(it.price * it.qty).toFixed(2)} €</td></tr>`).join("");
+  const rows = items.map((it) => `<tr${it.free ? ' style="background:#eef8ef"' : ""}><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(it.name)}${it.color ? ` — Couleur : <strong>${esc(it.color)}</strong>` : ""}${it.free ? ' <span style="color:#0F6B5B;font-weight:bold">(OFFERT)</span>' : ""}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:center">${it.qty}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right">${it.free ? '<span style="color:#0F6B5B;font-weight:bold">Offert</span>' : `${(it.price * it.qty).toFixed(2)} €`}</td></tr>`).join("");
+  const free = items.find((it) => it.free);
+  const freeBlock = free ? `<p style="background:#eef8ef;border-radius:8px;padding:10px 12px;font-size:14px">🎁 <strong>Offre 1 acheté = 1 offert</strong> : ${esc(free.name)} offert en couleur <strong>${esc(free.color || "unique")}</strong>.<br/>Couleur(s) achetée(s) : <strong>${items.filter((it) => !it.free && it.name === free.name).map((it) => esc(it.color || "unique")).join(", ") || "—"}</strong>.</p>` : "";
   const d1 = new Date(); d1.setDate(d1.getDate() + 7); const d2 = new Date(); d2.setDate(d2.getDate() + 10);
   const fmt = (d: Date) => d.toLocaleDateString("fr-FR");
   const addr = [order.address, `${order.postal_code || ""} ${order.city || ""}`.trim(), COUNTRY[order.country] || order.country].filter(Boolean).join(", ");
@@ -33,6 +35,7 @@ export async function sendOrderEmail(order: any) {
       <thead><tr style="background:#f4f7f2"><th style="padding:6px 10px;text-align:left">Équipement</th><th style="padding:6px 10px">Qté</th><th style="padding:6px 10px;text-align:right">Total</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
+    ${freeBlock}
     <p style="text-align:right;margin:6px 0">Sous-total : ${Number(order.subtotal).toFixed(2)} €<br/>
     Livraison : ${Number(order.shipping).toFixed(2)} €${Number(order.discount) > 0 ? `<br/>Réduction${order.promo_code ? ` (${esc(order.promo_code)})` : ""} : -${Number(order.discount).toFixed(2)} €` : ""}<br/>
     <strong style="font-size:16px">Total : ${Number(order.total).toFixed(2)} €</strong></p>

@@ -7,7 +7,7 @@ import { products } from "@/lib/products";
  */
 
 export type RawItem = { productId?: string; name?: string; color?: string; qty?: number; image?: string };
-export type PricedLine = { productId: string; name: string; color: string; qty: number; unitPrice: number; image?: string };
+export type PricedLine = { productId: string; name: string; color: string; qty: number; unitPrice: number; image?: string; free?: boolean };
 
 const MAX_QTY = 99;
 const round2 = (n: number) => Math.round(n * 100) / 100;

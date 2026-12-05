@@ -29,7 +29,8 @@ export async function POST(req: Request) {
     second_unit: b.second_unit === true,
   };
   if (!row.code) return NextResponse.json({ ok: false, error: "code_required" });
-  if (row.second_unit && !row.product_id) return NextResponse.json({ ok: false, error: "product_required" });
+  if (row.kind === "bogo") { row.value = 0; row.second_unit = false; }
+  if ((row.second_unit || row.kind === "bogo") && !row.product_id) return NextResponse.json({ ok: false, error: "product_required" });
   if (row.kind === "percent" && (row.value <= 0 || row.value > 100)) return NextResponse.json({ ok: false, error: "invalid_value" });
   const { error } = await db.from("promo_codes").upsert(row, { onConflict: "code" });
   return NextResponse.json({ ok: !error, error: error?.message });

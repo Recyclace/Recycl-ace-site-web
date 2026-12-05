@@ -21,7 +21,9 @@ export async function POST(req: Request) {
     const m = (s.metadata || {}) as Record<string, string>;
     const db = adminDb();
     if (db) {
-      let items: any[] = []; try { items = JSON.parse(m.items || "[]"); } catch {}
+      // Articles découpés sur items_0, items_1… (ancien format : une seule clé "items")
+      const chunks = Object.keys(m).filter((k) => /^items_d+$/.test(k)).sort((x, y) => Number(x.slice(6)) - Number(y.slice(6))).map((k) => m[k]).join("");
+      let items: any[] = []; try { items = JSON.parse(chunks || m.items || "[]"); } catch {}
       const row = {
         first_name: m.first_name, last_name: m.last_name, email: m.email, phone: m.phone,
         address: m.address, postal_code: m.postal_code, city: m.city, country: m.country,
