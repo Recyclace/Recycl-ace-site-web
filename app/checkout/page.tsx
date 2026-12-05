@@ -38,6 +38,8 @@ export default function CheckoutPage() {
         product_unavailable: en ? "A product in your cart is no longer available." : "Un produit de votre panier n'est plus disponible.",
         pricing_unavailable: en ? "Temporary error, please try again." : "Erreur temporaire, merci de réessayer.",
         gift_used: en ? "This gift code has already been used." : "Ce code cadeau a déjà été utilisé.",
+        promo_product_missing: en ? "This promo code only applies to a specific item that is not in your cart." : "Ce code promo s'applique à un équipement précis qui n'est pas dans votre panier.",
+        promo_needs_two: en ? "This promo code requires at least 2 units of the same item in your cart (the discount applies to the 2nd one)." : "Ce code promo nécessite au moins 2 exemplaires du même équipement dans votre panier (la réduction s'applique au 2e).",
         gift_only_gourde: en ? "This gift code only applies to a single Ace Gourde: your cart must contain exactly one Ace Gourde and nothing else." : "Ce code cadeau s'applique uniquement à une Ace Gourde seule : votre panier doit contenir une seule Ace Gourde et rien d'autre.",
         order_failed: en ? "Your order could not be saved, please try again." : "Votre commande n'a pas pu être enregistrée, merci de réessayer.",
       };

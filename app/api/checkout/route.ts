@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { computeShipping } from "@/lib/shipping";
 import { priceCart, RawItem } from "@/lib/pricing";
 import { sendOrderEmail } from "@/lib/orderEmail";
+import { computePromo } from "@/lib/promo";
 
 type Customer = { first_name: string; last_name: string; email: string; phone: string; address: string; postal_code: string; city: string; country: string };
 
@@ -77,10 +78,9 @@ export async function POST(req: Request) {
     if (promo && db) {
       const { data: pc } = await db.from("promo_codes").select("*").eq("code", promo.trim().toUpperCase()).maybeSingle();
       if (pc && pc.active && (!pc.expires_at || new Date(pc.expires_at) >= new Date()) && (!pc.max_uses || pc.uses < pc.max_uses)) {
-        promoCode = pc.code;
-        if (pc.kind === "percent") discount = Math.round(subtotal * pc.value) / 100;
-        else if (pc.kind === "amount") discount = Math.min(pc.value, subtotal);
-        else if (pc.kind === "free_shipping") freeShip = true;
+        const r = computePromo(pc, lines);
+        if ("error" in r) return NextResponse.json({ error: r.error }, { status: 400 });
+        promoCode = pc.code; discount = Math.min(r.discount, subtotal); freeShip = r.freeShip;
       }
     }
     if (freeShip) shipping = 0;

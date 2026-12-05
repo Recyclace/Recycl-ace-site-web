@@ -25,8 +25,12 @@ export async function POST(req: Request) {
     expires_at: b.expires_at || null,
     max_uses: b.max_uses ? Number(b.max_uses) : null,
     active: b.active === false ? false : true,
+    product_id: b.product_id ? String(b.product_id).trim().slice(0, 80) : null,
+    second_unit: b.second_unit === true,
   };
   if (!row.code) return NextResponse.json({ ok: false, error: "code_required" });
+  if (row.second_unit && !row.product_id) return NextResponse.json({ ok: false, error: "product_required" });
+  if (row.kind === "percent" && (row.value <= 0 || row.value > 100)) return NextResponse.json({ ok: false, error: "invalid_value" });
   const { error } = await db.from("promo_codes").upsert(row, { onConflict: "code" });
   return NextResponse.json({ ok: !error, error: error?.message });
 }
