@@ -22,7 +22,7 @@ export async function POST(req: Request) {
     const db = adminDb();
     if (db) {
       // Articles découpés sur items_0, items_1… (ancien format : une seule clé "items")
-      const chunks = Object.keys(m).filter((k) => /^items_d+$/.test(k)).sort((x, y) => Number(x.slice(6)) - Number(y.slice(6))).map((k) => m[k]).join("");
+      const chunks = Object.keys(m).filter((k) => /^items_\d+$/.test(k)).sort((x, y) => Number(x.slice(6)) - Number(y.slice(6))).map((k) => m[k]).join("");
       let items: any[] = []; try { items = JSON.parse(chunks || m.items || "[]"); } catch {}
       const row = {
         first_name: m.first_name, last_name: m.last_name, email: m.email, phone: m.phone,
