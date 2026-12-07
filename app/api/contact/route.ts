@@ -11,22 +11,41 @@ function looksRandom(v: string) {
   return vowels / t.length < 0.22;
 }
 
+/**
+ * Domaines d'e-mail jetables / utilisés par les robots de prospection.
+ * Ex. reçus : xxx1234@probox.my.id, xxx9973@lemail.my.id → tout le domaine ".my.id" est bloqué.
+ * Pour en bloquer un nouveau, ajoutez simplement la fin de l'adresse dans cette liste.
+ */
+const BLOCKED_DOMAINS = [
+  ".my.id", "yopmail.com", "yopmail.fr", "mailinator.com", "guerrillamail.com", "10minutemail.com",
+  "tempmail.com", "temp-mail.org", "trashmail.com", "sharklasers.com", "getnada.com", "dispostable.com",
+];
+const blockedEmail = (email: string) => {
+  const e = email.toLowerCase();
+  return BLOCKED_DOMAINS.some((d) => (d.startsWith(".") ? e.endsWith(d) : e.endsWith("@" + d) || e.endsWith("." + d)));
+};
+
 export async function POST(req: Request) {
   try {
     const { table, fields, subject, guard } = (await req.json()) as { table: string; fields: Record<string, string>; subject: string; guard?: { hp?: string; ts?: number } };
     if (!["contacts", "club_requests"].includes(table)) return NextResponse.json({ error: "bad_table" }, { status: 400 });
 
     // --- Anti-robots (on renvoie un faux succès pour ne pas informer le bot) ---
-    if (guard?.hp && guard.hp.trim() !== "") return NextResponse.json({ ok: true, spam: true });
-    if (guard?.ts && Date.now() - Number(guard.ts) < 3000) return NextResponse.json({ ok: true, spam: true });
+    // Les vrais formulaires du site envoient toujours `guard` : un envoi direct sans lui vient d'un robot.
+    if (!guard || typeof guard.ts !== "number") return NextResponse.json({ ok: true, spam: true });
+    if (guard.hp && guard.hp.trim() !== "") return NextResponse.json({ ok: true, spam: true });
+    if (Date.now() - Number(guard.ts) < 3000) return NextResponse.json({ ok: true, spam: true });
 
     const email = (fields.email || "").trim();
     const message = (fields.message || "").trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return NextResponse.json({ ok: false, error: "invalid_email" });
     if (message.length < 10) return NextResponse.json({ ok: false, error: "too_short" });
     if (looksRandom(message) || looksRandom(fields.name || "") || looksRandom(fields.club || "")) return NextResponse.json({ ok: true, spam: true });
-    const links = (message.match(/https?:\/\/|www\./gi) || []).length;
-    if (links >= 2) return NextResponse.json({ ok: true, spam: true });
+    if (blockedEmail(email)) return NextResponse.json({ ok: true, spam: true });
+    // Un seul lien suffit : les fausses demandes « tarif de gros » finissent toutes par un lien
+    // (dropshare.online, je-partage.online…). Un vrai client n'a pas besoin d'en mettre.
+    const allText = Object.entries(fields).filter(([k]) => k !== "email").map(([, v]) => v).join(" ");
+    if (/https?:\/\/|www\.|\b[a-z0-9-]+\.(online|site|xyz|top|click|link|shop|store)\b/i.test(allText)) return NextResponse.json({ ok: true, spam: true });
 
     // 1) Enregistrement en base
     const { error: dbErr } = await supabase.from(table).insert(fields);
