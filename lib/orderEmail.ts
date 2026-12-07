@@ -20,7 +20,11 @@ export async function sendOrderEmail(order: any) {
   const items: any[] = Array.isArray(order.items) ? order.items : [];
   const rows = items.map((it) => `<tr${it.free ? ' style="background:#eef8ef"' : ""}><td style="padding:6px 10px;border-bottom:1px solid #eee">${esc(it.name)}${it.color ? ` — Couleur : <strong>${esc(it.color)}</strong>` : ""}${it.free ? ' <span style="color:#0F6B5B;font-weight:bold">(OFFERT)</span>' : ""}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:center">${it.qty}</td><td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right">${it.free ? '<span style="color:#0F6B5B;font-weight:bold">Offert</span>' : `${(it.price * it.qty).toFixed(2)} €`}</td></tr>`).join("");
   const free = items.find((it) => it.free);
-  const freeBlock = free ? `<p style="background:#eef8ef;border-radius:8px;padding:10px 12px;font-size:14px">🎁 <strong>Offre 1 acheté = 1 offert</strong> : ${esc(free.name)} offert en couleur <strong>${esc(free.color || "unique")}</strong>.<br/>Couleur(s) achetée(s) : <strong>${items.filter((it) => !it.free && it.name === free.name).map((it) => esc(it.color || "unique")).join(", ") || "—"}</strong>.</p>` : "";
+  // Même équipement acheté et offert (offre « 1 acheté = 1 offert ») ou autre équipement offert (ex. 1 Ace Gourde = 1 Ace Vibe).
+  const sameItem = free && items.some((it) => !it.free && it.name === free.name);
+  const freeBlock = !free ? "" : sameItem
+    ? `<p style="background:#eef8ef;border-radius:8px;padding:10px 12px;font-size:14px">🎁 <strong>Offre 1 acheté = 1 offert</strong> : ${esc(free.name)} offert en couleur <strong>${esc(free.color || "unique")}</strong>.<br/>Couleur(s) achetée(s) : <strong>${items.filter((it) => !it.free && it.name === free.name).map((it) => esc(it.color || "unique")).join(", ") || "—"}</strong>.</p>`
+    : `<p style="background:#eef8ef;border-radius:8px;padding:10px 12px;font-size:14px">🎁 <strong>Article offert</strong> : ${esc(free.name)} en couleur <strong>${esc(free.color || "unique")}</strong>.</p>`;
   const d1 = new Date(); d1.setDate(d1.getDate() + 7); const d2 = new Date(); d2.setDate(d2.getDate() + 10);
   const fmt = (d: Date) => d.toLocaleDateString("fr-FR");
   const addr = [order.address, `${order.postal_code || ""} ${order.city || ""}`.trim(), COUNTRY[order.country] || order.country].filter(Boolean).join(", ");

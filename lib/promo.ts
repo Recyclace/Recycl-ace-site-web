@@ -6,13 +6,15 @@ import type { PricedLine } from "@/lib/pricing";
  *  - second_unit  : « 2e unité » — il faut au moins 2 exemplaires de l'équipement ;
  *                   la réduction s'applique à UNE seule unité (la 3e, 4e… sont au prix normal).
  */
-export type PromoRow = { code: string; kind: string; value: number | string; product_id?: string | null; second_unit?: boolean | null; active?: boolean | null; expires_at?: string | null; max_uses?: number | null; uses?: number | null };
+export type PromoRow = { code: string; kind: string; value: number | string; product_id?: string | null; gift_product_id?: string | null; second_unit?: boolean | null; active?: boolean | null; expires_at?: string | null; max_uses?: number | null; uses?: number | null };
 export type PromoResult = { discount: number; freeShip: boolean } | { error: "promo_product_missing" | "promo_needs_two" };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** « 1 acheté = 1 offert » (type bogo). Les anciens codes « 2e unité à -100 % » sont traités pareil. */
 export const isBogo = (pc: PromoRow) => pc.kind === "bogo" || (!!pc.second_unit && pc.kind === "percent" && Number(pc.value) >= 100);
+/** « 1 acheté = 1 AUTRE équipement offert » (type gift) : product_id = équipement acheté, gift_product_id = équipement offert. */
+export const isGift = (pc: PromoRow) => pc.kind === "gift";
 
 /** Code actif, pas épuisé, et pas expiré : « expire le 06/12 » = valable jusqu'au 06/12 à 23h59 (heure de Paris). */
 export function isPromoUsable(pc: PromoRow, now = new Date()): boolean {
@@ -51,6 +53,10 @@ export function promoLabel(pc: PromoRow, lines: PricedLine[], en = false): strin
   const value = Number(pc.value) || 0;
   const name = pc.product_id ? lines.find((l) => l.productId === pc.product_id)?.name || "" : "";
   if (isBogo(pc)) return en ? `Buy 1, get 1 free: ${name}` : `1 acheté = 1 offert : ${name}`;
+  if (isGift(pc)) {
+    const gift = lines.find((l) => l.free)?.name || "";
+    return en ? `1 ${name} bought = 1 ${gift} free` : `1 ${name} acheté = 1 ${gift} offert`;
+  }
   if (pc.kind === "free_shipping") return en ? "Free shipping" : "Livraison offerte";
   const off = pc.kind === "percent" ? `-${value} %` : `-${value.toFixed(2).replace(/\.00$/, "")} €`;
   if (pc.second_unit) {
