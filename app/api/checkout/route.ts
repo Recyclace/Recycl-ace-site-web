@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { computeShipping } from "@/lib/shipping";
 import { priceCart, RawItem } from "@/lib/pricing";
 import { sendOrderEmail } from "@/lib/orderEmail";
-import { computePromo, isBogo, isPromoUsable, promoLabel } from "@/lib/promo";
+import { computePromo, isBogo, isGift, isPromoUsable, promoLabel } from "@/lib/promo";
 import { productColors, checkFreeColor } from "@/lib/bogo";
 
 type Customer = { first_name: string; last_name: string; email: string; phone: string; address: string; postal_code: string; city: string; country: string };
@@ -97,15 +97,27 @@ export async function POST(req: Request) {
       // Code inconnu, expiré ou épuisé : on le dit clairement plutôt que de faire payer plein tarif sans prévenir.
       if (!pc || !isPromoUsable(pc)) return NextResponse.json({ error: "promo_invalid" }, { status: 400 });
 
-      if (isBogo(pc)) {
-        // « 1 acheté = 1 offert » : au moins 1 exemplaire payé dans le panier ; on AJOUTE 1 exemplaire offert
-        // dans la couleur choisie par l'acheteur. Un seul offert par commande, quelle que soit la quantité achetée.
+      if (isBogo(pc) || isGift(pc)) {
+        // « 1 acheté = 1 offert » (bogo) : on offre 1 exemplaire du MÊME équipement.
+        // « 1 acheté = 1 autre offert » (gift) : on offre 1 exemplaire d'un AUTRE équipement (gift_product_id),
+        //   ex. 1 Ace Gourde achetée = 1 Ace Vibe offert.
+        // Dans les deux cas : au moins 1 exemplaire payé dans le panier ; on AJOUTE 1 article offert dans la couleur
+        // choisie par l'acheteur. Un seul offert par commande, quelle que soit la quantité achetée.
         const paid = lines.filter((l) => l.productId === pc.product_id);
         if (!pc.product_id || !paid.length) return NextResponse.json({ error: "promo_product_missing" }, { status: 400 });
-        const pcol = await productColors(db!, pc.product_id);
+        let ref: { productId: string; name: string; unitPrice: number; image?: string };
+        if (isGift(pc)) {
+          if (!pc.gift_product_id) return NextResponse.json({ error: "product_unavailable" }, { status: 400 });
+          const g = await priceCart(db!, [{ productId: pc.gift_product_id, qty: 1 }]);
+          if ("error" in g) return NextResponse.json({ error: "product_unavailable" }, { status: 400 });
+          ref = g.lines[0];
+        } else {
+          ref = paid.reduce((a, b) => (b.unitPrice < a.unitPrice ? b : a));
+        }
+        const pcol = await productColors(db!, ref.productId);
         if (!pcol) return NextResponse.json({ error: "product_unavailable" }, { status: 400 });
         const color = checkFreeColor(pcol, freeColor);
-        const ref = paid.reduce((a, b) => (b.unitPrice < a.unitPrice ? b : a));
+        if (isGift(pc) && color) ref.image = pcol.colors.find((c) => c.fr === color.split(" + ")[0])?.image || ref.image;
         if (color === null) {
           if (preview) return NextResponse.json({ needsColor: { code: pc.code, name: ref.name, unitPrice: ref.unitPrice, dual: pcol.dual, colors: pcol.colors } });
           return NextResponse.json({ error: "free_color_required" }, { status: 400 });
